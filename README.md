@@ -272,3 +272,14 @@ Unit tests cover settings, JWT helpers, rate limiting, folder-id sentinels, and 
 MIT — see [LICENSE](LICENSE).
 
 Report vulnerabilities privately — **security@openselfhosting.com**. See [SECURITY.md](SECURITY.md).
+
+---
+
+## Support this project
+
+If this project is useful to you, you can help support its continued development:
+
+<p align="center">
+  <a href="https://asimawdah.gumroad.com/l/vdyijs"><img src="https://img.shields.io/badge/☕_One--time_support-$5%2B-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=000000" alt="One-time support — $5+" /></a>
+  <a href="https://asimawdah.gumroad.com/l/qfngwe"><img src="https://img.shields.io/badge/♥_Monthly_support-$5%2B-EA4AAA?style=for-the-badge" alt="Monthly support — $5+" /></a>
+</p>
