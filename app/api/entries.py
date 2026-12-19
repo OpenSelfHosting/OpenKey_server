@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.db.session import get_db
+from app.live import mark_vault_changed
 from app.models.collection import Collection
 from app.models.entry import Entry
 from app.models.user import User
@@ -85,6 +86,7 @@ async def create_entry(
     db.add(entry)
     await db.flush()
     await db.refresh(entry)
+    mark_vault_changed(current_user.id)
     return entry
 
 
@@ -118,6 +120,7 @@ async def update_entry(
 
     await db.flush()
     await db.refresh(entry)
+    mark_vault_changed(current_user.id)
     return entry
 
 
@@ -144,3 +147,4 @@ async def delete_entry(
     entry.revision += 1
     entry.updated_at = datetime.now(UTC)
     await db.flush()
+    mark_vault_changed(current_user.id)

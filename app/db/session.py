@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.config import get_settings
+from app.live import take_vault_changed, vault_live_hub
 
 settings = get_settings()
 
@@ -28,6 +29,10 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         try:
             yield session
             await session.commit()
+            user_id = take_vault_changed()
+            if user_id is not None:
+                await vault_live_hub.notify(user_id)
         except Exception:
+            take_vault_changed()
             await session.rollback()
             raise

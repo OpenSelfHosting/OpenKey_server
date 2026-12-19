@@ -225,6 +225,15 @@ Pushes local changes (last-write-wins by per-item `revision`) and returns collec
 
 The CLI (`openkey sync`) and the browser extension standalone vault use this same `POST /sync` contract. Native-bridge mode (desktop app or Android Termux via `OPENKEY_NATIVE_PORT` / `OPENKEY_NATIVE_TOKEN`) does not call the API.
 
+Live updates (ciphertext still pulled with `POST /sync`):
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/sync/revision` | Yes | `{ "server_revision": <unix µs> }` — cheap poll |
+| `WS` | `/sync/live` | Yes | After auth, server sends `{ "type": "hello", "server_revision" }` then `{ "type": "vault" }` whenever this user's collections/entries/attachments change. Client messages: `{ "type": "ping" }` → `{ "type": "pong" }`. Authenticate with `Authorization: Bearer`, query `access_token`, or first JSON `{ "type": "auth", "access_token": "..." }`. |
+
+The app and browser extension keep a live socket while the vault is unlocked, fall back to revision polling, and refresh local vault data as soon as the cursor moves.
+
 ### Health
 
 `GET /health` → `{ "status": "ok", "database": "ok" }` (HTTP 503 when Postgres is unreachable).

@@ -1,19 +1,30 @@
+import asyncio
 import base64
 from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import jwt
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
-from app.db.session import get_db
+from app.db.session import async_session_factory, get_db
+from app.live import mark_vault_changed, vault_live_hub
 from app.models.attachment import Attachment
 from app.models.collection import Collection
 from app.models.entry import Entry
 from app.models.user import User
 from app.schemas.attachment import MAX_ATTACHMENT_BYTES, AttachmentResponse
 from app.schemas.sync import SyncRequest, SyncResponse
+from app.services.auth_service import AuthService, decode_access_token
 
 router = APIRouter(prefix="/sync", tags=["sync"])
 
@@ -35,6 +46,45 @@ def _datetime_to_revision(value: datetime | None) -> int:
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
     return int(value.timestamp() * 1_000_000)
+
+
+async def current_server_revision(db: AsyncSession, user_id: UUID) -> int:
+    """Latest vault cursor for ``user_id`` (unix microseconds of ``updated_at``)."""
+    max_collection_at = await db.scalar(
+        select(func.max(Collection.updated_at)).where(Collection.user_id == user_id)
+    )
+    max_entry_at = await db.scalar(
+        select(func.max(Entry.updated_at)).where(Entry.user_id == user_id)
+    )
+    max_attachment_at = await db.scalar(
+        select(func.max(Attachment.updated_at)).where(Attachment.user_id == user_id)
+    )
+    return max(
+        _datetime_to_revision(max_collection_at),
+        _datetime_to_revision(max_entry_at),
+        _datetime_to_revision(max_attachment_at),
+    )
+
+
+async def _user_from_access_token(token: str) -> User | None:
+    try:
+        user_id = decode_access_token(token)
+    except jwt.PyJWTError:
+        return None
+    async with async_session_factory() as db:
+        return await AuthService(db).get_user(user_id)
+
+
+def _bearer_from_header(websocket: WebSocket) -> str | None:
+    header = websocket.headers.get("authorization") or websocket.headers.get(
+        "Authorization"
+    )
+    if not header:
+        return None
+    scheme, _, value = header.partition(" ")
+    if scheme.lower() != "bearer" or not value.strip():
+        return None
+    return value.strip()
 
 
 def _upsert_collection_row(
@@ -335,6 +385,9 @@ async def sync_vault(
 
     await db.flush()
 
+    if push_collections or push_entries or push_attachments:
+        mark_vault_changed(current_user.id)
+
     collections = list(
         (
             await db.scalars(
@@ -373,24 +426,7 @@ async def sync_vault(
         AttachmentResponse.from_orm_attachment(row) for row in attachment_rows
     ]
 
-    max_collection_at = await db.scalar(
-        select(func.max(Collection.updated_at)).where(
-            Collection.user_id == current_user.id
-        )
-    )
-    max_entry_at = await db.scalar(
-        select(func.max(Entry.updated_at)).where(Entry.user_id == current_user.id)
-    )
-    max_attachment_at = await db.scalar(
-        select(func.max(Attachment.updated_at)).where(
-            Attachment.user_id == current_user.id
-        )
-    )
-    server_revision = max(
-        _datetime_to_revision(max_collection_at),
-        _datetime_to_revision(max_entry_at),
-        _datetime_to_revision(max_attachment_at),
-    )
+    server_revision = await current_server_revision(db, current_user.id)
 
     return SyncResponse(
         collections=collections,
@@ -398,3 +434,63 @@ async def sync_vault(
         attachments=attachments,
         server_revision=server_revision,
     )
+
+
+@router.get("/revision")
+async def sync_revision(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, int]:
+    """Cheap cursor poll so clients can skip a full `/sync` when nothing changed."""
+    return {"server_revision": await current_server_revision(db, current_user.id)}
+
+
+@router.websocket("/live")
+async def sync_live(websocket: WebSocket) -> None:
+    """Push `{type: vault}` after this user's ciphertext changes.
+
+    Authenticate with `Authorization: Bearer`, query `access_token`, or a first
+    JSON message `{"type":"auth","access_token":"..."}`. Vault plaintext never
+    travels on this socket — clients pull with `POST /sync`.
+    """
+    await websocket.accept()
+    token = _bearer_from_header(websocket) or websocket.query_params.get(
+        "access_token"
+    )
+    if not token:
+        try:
+            message = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+        except Exception:
+            await websocket.close(code=4401)
+            return
+        if isinstance(message, dict):
+            raw = message.get("access_token") or message.get("token")
+            if isinstance(raw, str):
+                token = raw
+    if not token:
+        await websocket.close(code=4401)
+        return
+
+    user = await _user_from_access_token(token)
+    if user is None:
+        await websocket.close(code=4401)
+        return
+
+    await vault_live_hub.subscribe(user.id, websocket)
+    try:
+        async with async_session_factory() as db:
+            revision = await current_server_revision(db, user.id)
+        await websocket.send_json({"type": "hello", "server_revision": revision})
+        while True:
+            incoming = await websocket.receive_json()
+            if isinstance(incoming, dict) and incoming.get("type") == "ping":
+                await websocket.send_json({"type": "pong"})
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+    finally:
+        await vault_live_hub.unsubscribe(user.id, websocket)

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.db.session import get_db
+from app.live import mark_vault_changed
 from app.models.attachment import Attachment
 from app.models.user import User
 from app.schemas.attachment import MAX_ATTACHMENT_BYTES, AttachmentMetaResponse
@@ -111,6 +112,7 @@ async def create_attachment(
     db.add(attachment)
     await db.flush()
     await db.refresh(attachment)
+    mark_vault_changed(current_user.id)
     return attachment
 
 
@@ -202,3 +204,4 @@ async def delete_attachment(
     attachment.revision += 1
     attachment.updated_at = datetime.now(UTC)
     await db.flush()
+    mark_vault_changed(current_user.id)
